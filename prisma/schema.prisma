@@ -1,0 +1,388 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Clinic {
+  id            String         @id @default(uuid())
+  name          String
+  slug          String         @unique
+  /// Clerk Organization ID — the join key between Clerk auth and this row.
+  clerkOrgId    String         @unique
+  timezone      String         @default("Asia/Kolkata")
+  logoUrl       String?
+  address       String?
+  phone         String?
+  email         String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  aiUsageLogs   AIUsageLog[]
+  apiKeys       ApiKey[]
+  appointments  Appointment[]
+  auditLogs     AuditLog[]
+  doctors       Doctor[]
+  documents     Document[]
+  invoices      Invoice[]
+  messages      Message[]
+  notifications Notification[]
+  patients      Patient[]
+  subscription  Subscription?
+  users         User[]
+
+  @@map("clinics")
+}
+
+model User {
+  id           String    @id @default(uuid())
+  clinicId     String
+  /// Clerk User ID — the join key between Clerk auth and this row.
+  clerkUserId  String    @unique
+  role         Role
+  firstName    String
+  lastName     String
+  email        String
+  avatarUrl    String?
+  isActive     Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  doctor       Doctor?
+  messagesSent Message[] @relation("MessageSender")
+  clinic       Clinic    @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+
+  @@unique([clinicId, email])
+  @@index([clinicId])
+  @@map("users")
+}
+
+model Doctor {
+  id              String               @id @default(uuid())
+  clinicId        String
+  userId          String               @unique
+  specialization  String?
+  bio             String?
+  consultFeeCents Int                  @default(0)
+  createdAt       DateTime             @default(now())
+  appointments    Appointment[]
+  availability    DoctorAvailability[]
+  clinic          Clinic               @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  user            User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([clinicId])
+  @@map("doctors")
+}
+
+model DoctorAvailability {
+  id          String @id @default(uuid())
+  doctorId    String
+  /// 0 = Sunday .. 6 = Saturday
+  weekday     Int
+  startTime   String
+  endTime     String
+  slotMinutes Int    @default(30)
+  doctor      Doctor @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+
+  @@index([doctorId])
+  @@map("doctor_availability")
+}
+
+model Patient {
+  id                    String          @id @default(uuid())
+  clinicId              String
+  firstName             String
+  lastName              String
+  dob                   DateTime?
+  gender                String?
+  phone                 String?
+  email                 String?
+  address               String?
+  emergencyContactName  String?
+  emergencyContactPhone String?
+  allergies             String[]        @default([])
+  insuranceProvider     String?
+  insuranceNumber       String?
+  notes                 String?
+  createdAt             DateTime        @default(now())
+  updatedAt             DateTime        @updatedAt
+  /// Soft-delete: an archived patient is hidden from the default list
+  /// and search, but never destroyed — medical records must be
+  /// retrievable for compliance even after a patient is "removed" from
+  /// day-to-day view. Phase 3 addition; see docs/PHASE-3-NOTES.md.
+  archivedAt            DateTime?
+  appointments          Appointment[]
+  documents             Document[]
+  invoices              Invoice[]
+  medicalRecords        MedicalRecord[]
+  messages              Message[]
+  clinic                Clinic          @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+
+  @@index([clinicId])
+  @@index([clinicId, phone])
+  @@index([clinicId, archivedAt])
+  @@map("patients")
+}
+
+model Appointment {
+  id             String            @id @default(uuid())
+  clinicId       String
+  patientId      String
+  doctorId       String
+  status         AppointmentStatus @default(REQUESTED)
+  startTime      DateTime
+  endTime        DateTime
+  reason         String?
+  isRecurring    Boolean           @default(false)
+  recurrenceRule String?
+  /// manual | ai_receptionist | patient_portal
+  source         String            @default("manual")
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  clinic         Clinic            @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  doctor         Doctor            @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  patient        Patient           @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  treatment      Treatment?
+
+  @@index([clinicId, startTime])
+  @@index([doctorId, startTime])
+  @@map("appointments")
+}
+
+model Treatment {
+  id            String      @id @default(uuid())
+  appointmentId String      @unique
+  diagnosis     String?
+  notes         String?
+  followUpDate  DateTime?
+  createdAt     DateTime    @default(now())
+  appointment   Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+
+  @@map("treatments")
+}
+
+model MedicalRecord {
+  id         String   @id @default(uuid())
+  patientId  String
+  title      String
+  content    String
+  /// note | lab_result | prescription | imaging
+  recordType String
+  createdAt  DateTime @default(now())
+  patient    Patient  @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@index([patientId])
+  @@map("medical_records")
+}
+
+model Document {
+  id           String   @id @default(uuid())
+  clinicId     String
+  patientId    String?
+  uploadedById String
+  fileName     String
+  fileUrl      String
+  fileType     String
+  sizeBytes    Int
+  createdAt    DateTime @default(now())
+  /// UploadThing's file key — required to delete the underlying file via
+  /// UTApi when this row is deleted. Without it, deleting a Document row
+  /// would leave the actual file orphaned in storage indefinitely.
+  fileKey      String
+  clinic       Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  patient      Patient? @relation(fields: [patientId], references: [id])
+
+  @@index([clinicId])
+  @@map("documents")
+}
+
+model Invoice {
+  id              String            @id @default(uuid())
+  clinicId        String
+  patientId       String
+  status          InvoiceStatus     @default(DRAFT)
+  totalCents      Int
+  currency        String            @default("INR")
+  dueDate         DateTime?
+  stripeInvoiceId String?
+  createdAt       DateTime          @default(now())
+  lineItems       InvoiceLineItem[]
+  clinic          Clinic            @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  patient         Patient           @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  payments        Payment[]
+
+  @@index([clinicId, status])
+  @@map("invoices")
+}
+
+model InvoiceLineItem {
+  id             String  @id @default(uuid())
+  invoiceId      String
+  description    String
+  quantity       Int     @default(1)
+  unitPriceCents Int
+  invoice        Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId])
+  @@map("invoice_line_items")
+}
+
+model Payment {
+  id              String        @id @default(uuid())
+  invoiceId       String
+  amountCents     Int
+  status          PaymentStatus @default(PENDING)
+  stripePaymentId String?
+  /// card | cash | upi
+  method          String?
+  createdAt       DateTime      @default(now())
+  invoice         Invoice       @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId])
+  @@map("payments")
+}
+
+model Subscription {
+  id                   String             @id @default(uuid())
+  clinicId             String             @unique
+  plan                 SubscriptionPlan
+  status               SubscriptionStatus
+  stripeCustomerId     String?
+  stripeSubscriptionId String?
+  currentPeriodEnd     DateTime?
+  createdAt            DateTime           @default(now())
+  clinic               Clinic             @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+
+  @@map("subscriptions")
+}
+
+model Message {
+  id          String   @id @default(uuid())
+  clinicId    String
+  patientId   String?
+  senderId    String?
+  /// whatsapp | email | portal | sms
+  channel     String
+  /// inbound | outbound
+  direction   String
+  body        String
+  aiGenerated Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  clinic      Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  patient     Patient? @relation(fields: [patientId], references: [id])
+  sender      User?    @relation("MessageSender", fields: [senderId], references: [id])
+
+  @@index([clinicId, patientId])
+  @@map("messages")
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  clinicId  String
+  userId    String?
+  title     String
+  body      String
+  /// reminder | system | billing
+  type      String
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+  clinic    Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+
+  @@index([clinicId, userId, isRead])
+  @@map("notifications")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  clinicId   String
+  userId     String?
+  action     String
+  entityType String
+  entityId   String
+  metadata   Json?
+  createdAt  DateTime @default(now())
+  clinic     Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+
+  @@index([clinicId, createdAt])
+  @@map("audit_logs")
+}
+
+model AIUsageLog {
+  id                String   @id @default(uuid())
+  clinicId          String
+  /// receptionist | summarization | sop_search
+  feature           String
+  model             String
+  tokensIn          Int
+  tokensOut         Int
+  costCentsEstimate Int
+  latencyMs         Int
+  createdAt         DateTime @default(now())
+  clinic            Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+
+  @@index([clinicId, createdAt])
+  @@map("ai_usage_logs")
+}
+
+model ApiKey {
+  id         String    @id @default(uuid())
+  clinicId   String
+  name       String
+  keyHash    String    @unique
+  lastUsedAt DateTime?
+  createdAt  DateTime  @default(now())
+  revokedAt  DateTime?
+  clinic     Clinic    @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+
+  @@index([clinicId])
+  @@map("api_keys")
+}
+
+enum Role {
+  OWNER
+  DOCTOR
+  RECEPTIONIST
+  ASSISTANT
+  PATIENT
+}
+
+enum AppointmentStatus {
+  REQUESTED
+  CONFIRMED
+  CHECKED_IN
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+  RESCHEDULED
+}
+
+enum InvoiceStatus {
+  DRAFT
+  SENT
+  PARTIALLY_PAID
+  PAID
+  OVERDUE
+  VOID
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  REFUNDED
+}
+
+enum SubscriptionPlan {
+  STARTER
+  GROWTH
+  AI_RECEPTIONIST_ADDON
+  ENTERPRISE
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+}
